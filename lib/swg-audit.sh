@@ -101,6 +101,9 @@ swg_audit_tres() {
             if [ -n "$actual" ] && [ "$actual" != "$tre_name" ]; then
                 swg_log "  [CASE]  $src: config=$tre_name disk=$actual"
             fi
+        elif [ "$tre_name" = "bottom.tre" ]; then
+            # bottom.tre is no longer in the manifest; its absence is harmless.
+            swg_log "  [MISS:OK]  $src: $tre_name — no longer shipped, ignored"
         else
             swg_log "  [MISS]  $src: $tre_name — WILL CRASH"
             tre_missing=$((tre_missing + 1))

@@ -261,9 +261,15 @@ swg_discover_server() {
         _swg_api_debug "game/session" "$server_body"
         login_host=$(echo "$server_body" | swg_json_get "host" 2>/dev/null || true)
         login_port=$(echo "$server_body" | swg_json_get "port" 2>/dev/null || true)
-        if [ -z "$_swg_session_id" ]; then
-            _swg_session_id=$(echo "$server_body" | swg_json_get "sessionId" 2>/dev/null || true)
-            [ -n "$_swg_session_id" ] && swg_log "Session ID acquired (auto-login enabled)"
+        # Prefer the game session token from /game/session (64 chars) — this
+        # is the sessionId the launcher hands to the client. The sessionId in
+        # the login/refresh response is a different, 36-char token; keep it
+        # only as a fallback if /game/session did not return one.
+        local game_session_id
+        game_session_id=$(echo "$server_body" | swg_json_get "sessionId" 2>/dev/null || true)
+        if [ -n "$game_session_id" ]; then
+            _swg_session_id="$game_session_id"
+            swg_log "Game session ID acquired (auto-login enabled)"
         fi
     fi
 
@@ -304,8 +310,12 @@ EOF
 }
 
 # Session auto-login include — written just before launch when a sessionId
-# was acquired, chmod 600, deleted after the game exits. Missing include is
-# tolerated by the client, so manual-login launches are unaffected.
+# was acquired, chmod 600, deleted after the game exits.
+# Note: the session token itself is NOT written here. The client reads it
+# from Station/sessionId, which swg_cmd_launch passes on the command line
+# after `-s Station ...`. A sessionId under [ClientGame] is not read as the
+# session token. A missing include is tolerated by the client, so
+# manual-login launches are unaffected.
 swg_write_autologin_cfg() {
     local cfg="$GAME_DIR/user_autologin.cfg"
     : > "$cfg"
@@ -314,7 +324,6 @@ swg_write_autologin_cfg() {
 [ClientGame]
 	loginClientID=$_swg_auth_username
 	loginClientPassword=$_swg_session_id
-	sessionId=$_swg_session_id
 	autoConnectToLoginServer=true
 EOF
     swg_crlf_file "$cfg"
@@ -325,12 +334,27 @@ swg_patch_live_cfg() {
     local live_cfg="$GAME_DIR/swgemu_live.cfg"
     [ -f "$live_cfg" ] || return 0
 
-    if ! grep -q 'bottom\.tre' "$live_cfg"; then
+    # bottom.tre is no longer shipped in the current manifest
+    # (updater.swginfinity.com/manifest.json). Only register it when the
+    # archive is actually present, otherwise `swg audit` flags the missing
+    # .tre and launch is aborted.
+    if ! grep -q 'infinity_xmas\.tre' "$live_cfg"; then
         sed -i '' '/searchTree_00_30=/a\
-    searchTree_00_01=infinity_xmas.tre\
+    searchTree_00_01=infinity_xmas.tre
+' "$live_cfg"
+        echo "Patched: swgemu_live.cfg (added infinity_xmas.tre)"
+    fi
+    if [ -f "$GAME_DIR/bottom.tre" ]; then
+        if ! grep -q 'bottom\.tre' "$live_cfg"; then
+            sed -i '' '/searchTree_00_30=/a\
     searchTree_00_00=bottom.tre
 ' "$live_cfg"
-        echo "Patched: swgemu_live.cfg (added base .tre entries)"
+            echo "Patched: swgemu_live.cfg (added bottom.tre)"
+        fi
+    elif grep -q 'bottom\.tre' "$live_cfg"; then
+        # Drop a stale entry left by an earlier version of this patch.
+        sed -i '' '/^[[:space:]]*searchTree_[0-9_]*[[:space:]]*=[[:space:]]*bottom\.tre[[:space:]]*$/d' "$live_cfg"
+        echo "Patched: swgemu_live.cfg (removed stale bottom.tre entry)"
     fi
 }
 

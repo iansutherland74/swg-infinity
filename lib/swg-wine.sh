@@ -65,7 +65,9 @@ swg_run_exe() {
 swg_scan_known_errors() {
     [ -f "$SWG_LOG_FILE" ] || return 0
     local n
-    n=$(grep -c 'NtUserChangeDisplaySettings' "$SWG_LOG_FILE" 2>/dev/null || echo 0)
+    # grep -c prints 0 and exits 1 on no match, so `|| echo 0` would yield
+    # "0\n0" and break the numeric test below — count lines instead.
+    n=$(grep 'NtUserChangeDisplaySettings' "$SWG_LOG_FILE" 2>/dev/null | wc -l | tr -d ' ')
     if [ "$n" -gt 0 ]; then
         swg_log "DIAGNOSIS: $n display mode-change failure(s) — macOS refused the mode the game requested."
         swg_log "  Rerun with SWG_DEBUG_DISPLAY=1 to see the requested mode; check 'swg options' resolution/refresh"
@@ -136,17 +138,45 @@ swg_cmd_launch() {
         swg_die "Launch aborted — fix the issues above first"
     fi
 
+    local autologin=false
     if [ "${SWG_AUTOLOGIN:-1}" = "1" ] && [ -n "${_swg_session_id:-}" ] && [ -n "${_swg_auth_username:-}" ]; then
+        autologin=true
         swg_write_autologin_cfg
     fi
 
     # The client refuses to load its .tre archives unless launched with the
     # launcher's config args (extracted from infinity-launcher.exe) — without
     # them TreeFile registers nothing and the first asset lookup is fatal.
+    local -a game_args=(--)
+    if [ "$autologin" = true ]; then
+        # Login server from swgemu_login.cfg (written by swg login), so a
+        # pinned or discovered server is honoured.
+        local login_cfg="$GAME_DIR/swgemu_login.cfg" login_host="" login_port=""
+        if [ -f "$login_cfg" ]; then
+            login_host=$(grep -a '^[[:space:]]*loginServerAddress0=' "$login_cfg" | tail -1 | cut -d= -f2- | tr -d '\r[:space:]' || true)
+            login_port=$(grep -a '^[[:space:]]*loginServerPort0=' "$login_cfg" | tail -1 | cut -d= -f2- | tr -d '\r[:space:]' || true)
+        fi
+        game_args+=(
+            -s ClientGame
+            "loginServerAddress0=${login_host:-game.swginfinity.com}"
+            "loginServerPort0=${login_port:-14453}"
+            "loginClientID=$_swg_auth_username"
+            "loginClientPassword=$_swg_session_id"
+            autoConnectToLoginServer=true
+        )
+    fi
+    game_args+=(-s Station subscriptionFeatures=1 gameFeatures=65535)
+    if [ "$autologin" = true ]; then
+        # The client reads the auto-login session token from Station/sessionId
+        # (getter at 0x89a720 in swgemu.exe), so it must follow `-s Station`.
+        # Put anywhere in the ClientGame section it is ignored, and the client
+        # sends the session string as a password -> "Wrong Password".
+        game_args+=("sessionId=$_swg_session_id")
+    fi
+    game_args+=(-s SwgClient allowMultipleInstances=true)
+
     local rc=0
-    swg_run_exe swgemu.exe -- \
-        -s Station subscriptionFeatures=1 gameFeatures=65535 \
-        -s SwgClient allowMultipleInstances=true || rc=$?
+    swg_run_exe swgemu.exe "${game_args[@]}" || rc=$?
     rm -f "$GAME_DIR/user_autologin.cfg"
     return "$rc"
 }
